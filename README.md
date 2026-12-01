@@ -57,7 +57,20 @@ In order to connect to these clusters you'll want to pass some extra TLS setting
 
 # Passing a Client Certificate for verification
 {:ok, gnat} = Gnat.start_link(%{tls: true, ssl_opts: [certfile: "client-cert.pem", keyfile: "client-key.pem"]})
+
+# Connecting to a server configured with `handshake_first: true`
+{:ok, gnat} =
+  Gnat.start_link(%{
+    host: "nats.example.com",
+    port: 4222,
+    tls_first: true,
+    ssl_opts: [cacertfile: "ca.pem", server_name_indication: ~c"nats.example.com"]
+  })
 ```
+
+`tls_first` performs the TLS handshake before the server sends its INFO message, which
+[TLS-first servers](https://docs.nats.io/running-a-nats-service/configuration/securing_nats/tls#tls-first-handshakes)
+require (nats-server 2.10.4+). It implies `tls: true`.
 
 ## Resiliency
 

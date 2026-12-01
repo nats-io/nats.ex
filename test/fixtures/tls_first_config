@@ -1,0 +1,7 @@
+port: 4228
+
+tls {
+  cert_file: "test/fixtures/server-cert.pem"
+  key_file: "test/fixtures/server-key.pem"
+  handshake_first: true
+}
