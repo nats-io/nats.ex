@@ -4,14 +4,16 @@ defmodule Gnat.Handshake do
 
   @doc """
   This function handles all of the variations of establishing a connection to
-  a nats server and just returns {:ok, socket} or {:error, reason}
+  a nats server and returns the socket, server INFO and effective connection settings on success
   """
   def connect(settings) do
+    settings = if settings[:tls_first] == true, do: Map.put(settings, :tls, true), else: settings
     host = settings.host |> to_charlist
 
-    case :gen_tcp.connect(host, settings.port, settings.tcp_opts, settings.connection_timeout) do
-      {:ok, tcp} -> perform_handshake(tcp, settings)
-      result -> result
+    with {:ok, tcp} <-
+           :gen_tcp.connect(host, settings.port, settings.tcp_opts, settings.connection_timeout),
+         {:ok, socket, info} <- perform_handshake(tcp, settings) do
+      {:ok, socket, info, settings}
     end
   end
 
@@ -25,19 +27,36 @@ defmodule Gnat.Handshake do
     |> negotiate_name(user_settings)
   end
 
-  defp perform_handshake(tcp, user_settings) do
-    receive do
-      {:tcp, ^tcp, operation} ->
-        {_, [{:info, server_settings}]} = Parsec.parse(Parsec.new(), operation)
+  # Expected failures are returned rather than raised, because exceptions raised during
+  # initialization are redacted and would hide the reason from operators.
+  #
+  # A server with `handshake_first` enabled sends nothing until the TLS handshake is done, so
+  # with tls_first the connection is upgraded before INFO is read.
+  defp perform_handshake(tcp, %{tls_first: true} = user_settings) do
+    with {:ok, socket} <- upgrade_connection(tcp, user_settings),
+         {:ok, server_settings} <- receive_info(socket),
+         :ok <- check_headers(server_settings, user_settings),
+         settings = negotiate_settings(server_settings, user_settings),
+         :ok <- send_connect(user_settings, settings, socket) do
+      {:ok, socket, server_settings}
+    end
+  end
 
-        # Expected failures are returned rather than raised, because exceptions raised during
-        # initialization are redacted and would hide the reason from operators.
-        with :ok <- check_headers(server_settings, user_settings),
-             {:ok, socket} <- upgrade_connection(tcp, user_settings),
-             settings = negotiate_settings(server_settings, user_settings),
-             :ok <- send_connect(user_settings, settings, socket) do
-          {:ok, socket, server_settings}
-        end
+  defp perform_handshake(tcp, user_settings) do
+    with {:ok, server_settings} <- receive_info(tcp),
+         :ok <- check_headers(server_settings, user_settings),
+         {:ok, socket} <- upgrade_connection(tcp, user_settings),
+         settings = negotiate_settings(server_settings, user_settings),
+         :ok <- send_connect(user_settings, settings, socket) do
+      {:ok, socket, server_settings}
+    end
+  end
+
+  defp receive_info(socket) do
+    receive do
+      {transport, ^socket, operation} when transport in [:tcp, :ssl] ->
+        {_, [{:info, server_settings}]} = Parsec.parse(Parsec.new(), operation)
+        {:ok, server_settings}
     after
       1000 ->
         {:error, "timed out waiting for info"}

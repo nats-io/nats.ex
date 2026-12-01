@@ -48,6 +48,8 @@ defmodule Gnat do
   * `ssl_opts` - Options for connecting over SSL
   * `tcp_opts` - Options for connecting over TCP
   * `tls` - If the server should use a TLS connection
+  * `tls_first` - Perform the TLS handshake before the server sends INFO, for servers configured
+    with `handshake_first: true`. Implies `tls: true`. Defaults to `false`
   * `inbox_prefix` - Prefix to use for the message inbox of this connection
   * `inbox` - Subscribe to the request inbox on connect. Defaults to `true`. Set it to `false` for a
     connection that only publishes and subscribes, for example to a server that refuses the inbox
@@ -80,6 +82,7 @@ defmodule Gnat do
           optional(:ssl_opts) => list(),
           optional(:tcp_opts) => list(),
           optional(:tls) => boolean(),
+          optional(:tls_first) => boolean(),
           optional(:no_responders) => boolean(),
           optional(:name) => binary(),
           optional(:nkey_seed) => binary() | (-> binary()),
@@ -166,6 +169,7 @@ defmodule Gnat do
     connection_timeout: 3_000,
     ssl_opts: [],
     tls: false,
+    tls_first: false,
     inbox_prefix: "_INBOX.",
     inbox: true,
     no_responders: false
@@ -182,6 +186,8 @@ defmodule Gnat do
   {:ok, gnat} = Gnat.start_link(%{host: "127.0.0.1", port: 4222, tls: true})
   # if the server requires TLS and a client certificate you can start a connection with:
   {:ok, gnat} = Gnat.start_link(%{tls: true, ssl_opts: [certfile: "client-cert.pem", keyfile: "client-key.pem"]})
+  # if the server is configured with `handshake_first: true` you can start a connection with:
+  {:ok, gnat} = Gnat.start_link(%{host: "nats.example.com", tls_first: true, ssl_opts: [cacertfile: "ca.pem", server_name_indication: ~c"nats.example.com"]})
   # you can customize default "_INBOX." inbox prefix with:
   {:ok, gnat} = Gnat.start_link(%{host: "127.0.0.1", port: 4222, inbox_prefix: "my_prefix._INBOX."})
   # a connection that never makes requests can skip the request inbox:
@@ -539,10 +545,12 @@ defmodule Gnat do
 
   @impl GenServer
   def init(connection_settings) do
-    connection_settings = Map.merge(@default_connection_settings, connection_settings)
+    connection_settings =
+      @default_connection_settings
+      |> Map.merge(connection_settings)
 
     case Gnat.Handshake.connect(connection_settings) do
-      {:ok, socket, server_info} ->
+      {:ok, socket, server_info, connection_settings} ->
         schedule_ping_check(connection_settings)
 
         parser = Parsec.new()

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* New `tls_first` connection setting, `false` by default. With `tls_first: true` the client performs the TLS handshake before reading the server's INFO, for servers configured with `handshake_first: true` (nats-server 2.10.4+). It implies `tls: true`.
+
 ## 1.19.1
 
 * Drop the dependency on the `connection` library and replace it with the `gen_statem` standard library. #248
