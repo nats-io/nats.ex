@@ -105,6 +105,22 @@ defmodule GnatTest do
   end
 
   @tag :multi_server
+  test "connect to a server which requires the TLS handshake first" do
+    connection_settings = %{
+      port: 4228,
+      tls_first: true,
+      ssl_opts: [cacertfile: "test/fixtures/ca.pem", server_name_indication: ~c"localhost"]
+    }
+
+    {:ok, gnat} = Gnat.start_link(connection_settings)
+    {:ok, _ref} = Gnat.sub(gnat, self(), "tls_first")
+    :ok = Gnat.pub(gnat, "tls_first", "over tls")
+
+    assert_receive {:msg, %{topic: "tls_first", body: "over tls"}}
+    assert Gnat.stop(gnat) == :ok
+  end
+
+  @tag :multi_server
   test "connect to a server which requires nkeys" do
     connection_settings = %{
       port: 4227,
