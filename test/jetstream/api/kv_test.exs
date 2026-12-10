@@ -59,12 +59,15 @@ defmodule Gnat.Jetstream.API.KVTest do
 
   describe "conditional create" do
     setup do
-      bucket = "CONDITIONAL_CREATE_TEST"
+      # A distinct bucket per test, so a failed cleanup can't leave keys for the next test.
+      bucket = "CONDITIONAL_CREATE_TEST_#{System.unique_integer([:positive])}"
       assert {:ok, _} = KV.create_bucket(:gnat, bucket, history: 10)
 
       on_exit(fn ->
         {:ok, conn} = Gnat.start_link()
-        KV.delete_bucket(conn, bucket)
+        # Some tests delete the bucket themselves; a missing stream (10059) is fine.
+        result = KV.delete_bucket(conn, bucket)
+        assert result == :ok or match?({:error, %{"err_code" => 10059}}, result)
         Gnat.stop(conn)
       end)
 

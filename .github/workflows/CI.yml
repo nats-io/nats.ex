@@ -53,6 +53,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Elixir
+        id: beam
         uses: erlef/setup-beam@v1
         with:
           elixir-version: ${{ matrix.pair.elixir }}
@@ -67,7 +68,7 @@ jobs:
           path: |
             deps
             _build
-          key: deps-${{ matrix.pair.otp }}-${{ matrix.pair.elixir }}-${{ hashFiles('mix.lock') }}
+          key: deps-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
 
       - name: Install package dependencies
         run: mix deps.get
@@ -94,9 +95,9 @@ jobs:
           path: |
             priv/plts/*.plt
             priv/plts/*.plt.hash
-          key: dialyzer-${{ matrix.pair.otp }}-${{ matrix.pair.elixir }}-${{ hashFiles('mix.lock') }}
+          key: dialyzer-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
           restore-keys: |
-            dialyzer-${{ matrix.pair.otp }}-${{ matrix.pair.elixir }}-
+            dialyzer-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
 
       - name: Run Dialyzer
         if: contains(matrix.pair.features, 'dialyzer')
