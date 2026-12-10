@@ -337,6 +337,8 @@ defmodule Gnat.Jetstream.PullConsumer do
     successfully processed.
   * `:noreply` - nothing is sent. You may send later asynchronously an ACK or NACK message using
     the `Jetstream.ack/1` or `Jetstream.nack/1` and similar functions from `Jetstream` module.
+    Note that if you want to send ack in the context of PullConsumer process, it is advised to wrap
+    the `Gnat` connection call with `connection_result/1`.
 
   With `batch_size > 1` and `ack_policy: :all`, only `{:ack, state}` is supported.
   The batch is acknowledged after every callback succeeds. Any other return value stops
@@ -531,4 +533,49 @@ defmodule Gnat.Jetstream.PullConsumer do
   def close(consumer) do
     :gen_statem.call(consumer, :close, 5_000)
   end
+
+  @doc """
+  A wrapper for GNat connection calls catching potential connection failures.
+
+  If you are calling GNat connection inside one the `handle_*` callbacks, it is advised to wrap this
+  call with `connection_result/1` - this will guarantee that `m:#{__MODULE__}#module-recovery` will
+  kick in on connection failures, as opposed to crashing the `Jetstream.PullConsumer` process.
+
+  ## Example
+
+      defmodule MyApp.PullConsumer do
+        use Gnat.Jetstream.PullConsumer
+
+        def start_link(arg) do
+          Jetstream.PullConsumer.start_link(__MODULE__, arg)
+        end
+
+        @impl true
+        def init(_arg) do
+          {:ok, nil,
+            connection_name: :gnat,
+            stream_name: "TEST_STREAM",
+            consumer_name: "TEST_CONSUMER"}
+        end
+
+        @impl true
+        def handle_message(message, state) do
+          # Do some processing with the message.
+          publish_updates()
+          {:ack, state}
+        end
+
+        defp publish_updates() do
+          case Gnat.Jetstream.PullConsumer.connection_result(fn -> Gnat.pub(:gnat, "updates", "some data") end) do
+            :ok ->
+              :ok
+
+            {:error, reason} ->
+              # handle the error
+              :error
+          end
+        end
+      end
+  """
+  defdelegate connection_result(fun), to: Gnat.Jetstream.PullConsumer.Server
 end

@@ -42,6 +42,12 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
     end
   end
 
+  def connection_result(fun) do
+    fun.()
+  catch
+    :exit, reason -> {:error, {:connection_exit, reason}}
+  end
+
   defp server_name(name) when is_atom(name), do: {:local, name}
   defp server_name({:global, _} = name), do: name
   defp server_name({:via, _, _} = name), do: name
@@ -884,12 +890,6 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
 
   defp continue_after_send(gen_state, {:error, _reason}) do
     {:keep_state, reset_to_disconnected(gen_state, false)}
-  end
-
-  defp connection_result(fun) do
-    fun.()
-  catch
-    :exit, reason -> {:error, {:connection_exit, reason}}
   end
 
   defp acknowledge(message, action) do
