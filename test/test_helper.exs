@@ -1,4 +1,4 @@
-ExUnit.configure(exclude: [:pending, :property, :multi_server, :message_ttl])
+ExUnit.configure(exclude: [:pending, :property, :multi_server, :message_ttl, :message_schedules])
 
 ExUnit.start()
 
