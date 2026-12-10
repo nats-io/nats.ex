@@ -1,8 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.21.0
 
-* New `tls_first` connection setting, `false` by default. With `tls_first: true` the client performs the TLS handshake before reading the server's INFO, for servers configured with `handshake_first: true` (nats-server 2.10.4+). It implies `tls: true`.
+* `Gnat.Jetstream.API.Stream` now supports the `:allow_msg_schedules` stream setting, which lets a stream accept scheduled messages (nats-server 2.12+). Thanks to @azhi for #255
+* New `tls_first` connection setting, `false` by default. With `tls_first: true` the client performs the TLS handshake before reading the server's INFO, for servers configured with `handshake_first: true` (nats-server 2.10.4+). It implies `tls: true`. Thanks to @mwoods79 for #252
+* `Gnat.start_link/2` now raises an `ArgumentError` in the caller when `port` isn't an integer, such as `"4222"`. Previously the connection crashed during init with a `FunctionClauseError`. See #251
+* Fixed the connection returning an invalid value from `handle_info/2` when it stopped because a PONG wasn't received within `ping_interval`. See #250
+
+## 1.20.0
+
+* New `:inbox_prefix` option for `Gnat.Jetstream.API.Object`, `Gnat.Jetstream.Pager`, and `Gnat.Jetstream.API.KV.watch/4`, for accounts that only allow responses on a custom inbox prefix. See #249
 
 ## 1.19.1
 
