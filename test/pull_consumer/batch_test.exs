@@ -3,9 +3,6 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
   alias Gnat.Jetstream.API.{Consumer, Stream}
 
-  @stream_name "BATCH_TEST_STREAM"
-  @subject "batch_test.*"
-
   defmodule ControlledConsumer do
     use Gnat.Jetstream.PullConsumer
 
@@ -96,13 +93,18 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
     end
   end
 
+  # Each test gets its own stream and subjects (set in setup, which runs in the test process),
+  # so a failed cleanup can't leave messages or consumers for the next test.
+  defp stream_name, do: Process.get(:batch_test_stream)
+  defp subject(token), do: "#{Process.get(:batch_test_subject_prefix)}.#{token}"
+
   defp create_durable(name, opts \\ []) do
     {:ok, _} =
       Consumer.create(
         :gnat,
         struct!(
           %Consumer{
-            stream_name: @stream_name,
+            stream_name: stream_name(),
             durable_name: name,
             ack_policy: :explicit
           },
@@ -115,7 +117,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
   defp publish_messages(bodies) do
     for body <- bodies do
-      {:ok, _} = Gnat.request(:gnat, "batch_test.regression", body)
+      {:ok, _} = Gnat.request(:gnat, subject("regression"), body)
     end
   end
 
@@ -123,7 +125,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
     consumer_opts =
       case consumer do
         %Consumer{} -> [consumer: consumer]
-        name -> [stream_name: @stream_name, consumer_name: name]
+        name -> [stream_name: stream_name(), consumer_name: name]
       end
 
     start_supervised!(
@@ -165,7 +167,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
   end
 
   defp await_pending(consumer, expected, retries \\ 100) do
-    {:ok, info} = Consumer.info(:gnat, @stream_name, consumer)
+    {:ok, info} = Consumer.info(:gnat, stream_name(), consumer)
 
     if info.num_ack_pending == expected or retries == 0 do
       assert info.num_ack_pending == expected
@@ -180,12 +182,16 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
     @describetag with_gnat: :gnat
 
     setup do
-      stream = %Stream{name: @stream_name, subjects: [@subject]}
-      {:ok, _} = Stream.create(:gnat, stream)
+      id = System.unique_integer([:positive])
+      stream_name = "BATCH_TEST_STREAM_#{id}"
+      Process.put(:batch_test_stream, stream_name)
+      Process.put(:batch_test_subject_prefix, "batch_test_#{id}")
+
+      {:ok, _} = Stream.create(:gnat, %Stream{name: stream_name, subjects: [subject("*")]})
 
       on_exit(fn ->
         {:ok, pid} = Gnat.start_link()
-        Stream.delete(pid, @stream_name)
+        assert :ok = Stream.delete(pid, stream_name)
         Gnat.stop(pid)
       end)
 
@@ -223,7 +229,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       @tag batch_size: batch_size
       test "preserves handler outcomes with batch_size #{batch_size}", %{batch_size: batch_size} do
         consumer = create_durable("outcomes")
-        {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{@stream_name}.#{consumer}.>")
+        {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{stream_name()}.#{consumer}.>")
         publish_messages(["nack", "term", "noreply", "ack"])
         pid = start_controlled(consumer, batch_size)
 
@@ -283,7 +289,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
           case mode do
             :durable -> create_durable("reconnect")
             :limited -> create_durable("reconnect", max_deliver: 1)
-            :ephemeral -> %Consumer{stream_name: @stream_name, deliver_policy: :new}
+            :ephemeral -> %Consumer{stream_name: stream_name(), deliver_policy: :new}
           end
 
         pid = start_controlled(consumer, 3, ControlledConsumer, request_expires: 1_000_000_000)
@@ -309,7 +315,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "preserves negative acknowledgements and noreply while flushing a partial buffer" do
       consumer = create_durable("reset_outcomes")
-      {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{@stream_name}.#{consumer}.>")
+      {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{stream_name()}.#{consumer}.>")
       pid = start_controlled(consumer, 3, ControlledConsumer, request_expires: 1_000_000_000)
       assert_receive {:connected, ^pid}
       assert_receive {:status, ^pid, "404"}
@@ -349,14 +355,14 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "processes a full batch of messages" do
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
 
       # Publish exactly batch_size messages before starting consumer
       for i <- 1..3 do
-        :ok = Gnat.pub(:gnat, "batch_test.full", "msg-#{i}")
+        :ok = Gnat.pub(:gnat, subject("full"), "msg-#{i}")
       end
 
       start_supervised!({BatchPullConsumer, consumer: consumer, batch_size: 3, test_pid: self()})
@@ -371,14 +377,14 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "processes partial batch when fewer messages than batch_size" do
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
 
       # Only 2 messages with batch_size of 5
-      :ok = Gnat.pub(:gnat, "batch_test.partial", "partial-1")
-      :ok = Gnat.pub(:gnat, "batch_test.partial", "partial-2")
+      :ok = Gnat.pub(:gnat, subject("partial"), "partial-1")
+      :ok = Gnat.pub(:gnat, subject("partial"), "partial-2")
 
       start_supervised!({BatchPullConsumer, consumer: consumer, batch_size: 5, test_pid: self()})
 
@@ -391,7 +397,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "empty stream does not hang the consumer" do
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
@@ -408,7 +414,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       assert Process.alive?(pid)
 
       # Now publish a message — consumer should still pick it up
-      :ok = Gnat.pub(:gnat, "batch_test.empty", "late-arrival")
+      :ok = Gnat.pub(:gnat, subject("empty"), "late-arrival")
 
       # In batch mode with batch_size 5, a single message will arrive as a
       # partial batch (terminal signal triggers processing of the 1-message buffer)
@@ -417,14 +423,14 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "continues processing after multiple batches" do
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
 
       # Publish 6 messages with batch_size 3 — should produce 2 full batches
       for i <- 1..6 do
-        :ok = Gnat.pub(:gnat, "batch_test.multi", "multi-#{i}")
+        :ok = Gnat.pub(:gnat, subject("multi"), "multi-#{i}")
       end
 
       start_supervised!({BatchPullConsumer, consumer: consumer, batch_size: 3, test_pid: self()})
@@ -439,14 +445,14 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "handles messages arriving after initial catch-up" do
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
 
       # Start with some messages to catch up on
       for i <- 1..3 do
-        :ok = Gnat.pub(:gnat, "batch_test.live", "catchup-#{i}")
+        :ok = Gnat.pub(:gnat, subject("live"), "catchup-#{i}")
       end
 
       start_supervised!({BatchPullConsumer, consumer: consumer, batch_size: 3, test_pid: self()})
@@ -460,8 +466,8 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
       # Now publish new messages — consumer should transition to tailing mode
       # and still pick these up
-      :ok = Gnat.pub(:gnat, "batch_test.live", "live-1")
-      :ok = Gnat.pub(:gnat, "batch_test.live", "live-2")
+      :ok = Gnat.pub(:gnat, subject("live"), "live-1")
+      :ok = Gnat.pub(:gnat, subject("live"), "live-2")
 
       assert_receive {:handled, 4, "live-1"}, 10_000
       assert_receive {:handled, 5, "live-2"}, 10_000
@@ -472,7 +478,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       # the consumer must issue another fetch request. If it doesn't, messages
       # published after the batch will never arrive.
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
@@ -482,8 +488,8 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       assert_receive {:connected, _}
 
       # First batch
-      :ok = Gnat.pub(:gnat, "batch_test.stuck", "a")
-      :ok = Gnat.pub(:gnat, "batch_test.stuck", "b")
+      :ok = Gnat.pub(:gnat, subject("stuck"), "a")
+      :ok = Gnat.pub(:gnat, subject("stuck"), "b")
 
       assert_receive {:handled, 1, "a"}, 10_000
       assert_receive {:handled, 2, "b"}, 10_000
@@ -491,8 +497,8 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       # Wait a moment, then send another batch — consumer must not be stuck
       Process.sleep(200)
 
-      :ok = Gnat.pub(:gnat, "batch_test.stuck", "c")
-      :ok = Gnat.pub(:gnat, "batch_test.stuck", "d")
+      :ok = Gnat.pub(:gnat, subject("stuck"), "c")
+      :ok = Gnat.pub(:gnat, subject("stuck"), "d")
 
       assert_receive {:handled, 3, "c"}, 10_000
       assert_receive {:handled, 4, "d"}, 10_000
@@ -500,7 +506,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       # Third batch to confirm sustained flow
       Process.sleep(200)
 
-      :ok = Gnat.pub(:gnat, "batch_test.stuck", "e")
+      :ok = Gnat.pub(:gnat, subject("stuck"), "e")
 
       assert_receive {:handled, 5, "e"}, 10_000
     end
@@ -509,7 +515,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       consumer_name = "BATCH_COMPAT_CONSUMER"
 
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         durable_name: consumer_name,
         inactive_threshold: 30_000_000_000,
         ack_policy: :explicit
@@ -517,9 +523,9 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
       # Subscribe to the ack subject to verify +NXT is sent (single-message pipeline)
       # rather than an empty body (batch-mode ack).
-      {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{@stream_name}.#{consumer_name}.>")
+      {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{stream_name()}.#{consumer_name}.>")
 
-      :ok = Gnat.pub(:gnat, "batch_test.compat", "compat-1")
+      :ok = Gnat.pub(:gnat, subject("compat"), "compat-1")
 
       start_supervised!({BatchPullConsumer, consumer: consumer, batch_size: 1, test_pid: self()})
 
@@ -535,14 +541,14 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "batch mode with batch_size 2 and odd number of messages" do
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
 
       # 5 messages with batch_size 2: batches of [2, 2, 1(partial)]
       for i <- 1..5 do
-        :ok = Gnat.pub(:gnat, "batch_test.odd", "odd-#{i}")
+        :ok = Gnat.pub(:gnat, subject("odd"), "odd-#{i}")
       end
 
       start_supervised!({BatchPullConsumer, consumer: consumer, batch_size: 2, test_pid: self()})
@@ -556,7 +562,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "large batch processes many messages correctly" do
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
@@ -564,7 +570,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       msg_count = 50
 
       for i <- 1..msg_count do
-        :ok = Gnat.pub(:gnat, "batch_test.large", "large-#{i}")
+        :ok = Gnat.pub(:gnat, subject("large"), "large-#{i}")
       end
 
       start_supervised!({BatchPullConsumer, consumer: consumer, batch_size: 10, test_pid: self()})
@@ -579,7 +585,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "can be closed cleanly during batch mode" do
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
@@ -599,11 +605,11 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
     test "handle_connected receives consumer info in batch mode" do
       # Publish messages before consumer starts, so num_pending > 0
       for i <- 1..3 do
-        {:ok, _} = Gnat.request(:gnat, "batch_test.connected", "pre-#{i}")
+        {:ok, _} = Gnat.request(:gnat, subject("connected"), "pre-#{i}")
       end
 
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
@@ -615,7 +621,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
     end
 
     test "rejects ephemeral consumer with ack_policy none in batch mode" do
-      consumer = %Consumer{stream_name: @stream_name, ack_policy: :none}
+      consumer = %Consumer{stream_name: stream_name(), ack_policy: :none}
 
       assert_raise ArgumentError,
                    ~r/batch_size > 1 requires ack_policy: :explicit or :all/,
@@ -633,18 +639,18 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
       {:ok, _} =
         Consumer.create(:gnat, %Consumer{
-          stream_name: @stream_name,
+          stream_name: stream_name(),
           durable_name: consumer_name,
           ack_policy: :none
         })
 
       {:ok, _} =
-        Gnat.sub(:gnat, self(), "$JS.API.CONSUMER.MSG.NEXT.#{@stream_name}.#{consumer_name}")
+        Gnat.sub(:gnat, self(), "$JS.API.CONSUMER.MSG.NEXT.#{stream_name()}.#{consumer_name}")
 
       pid =
         start_supervised!(
           {BatchPullConsumer,
-           stream_name: @stream_name,
+           stream_name: stream_name(),
            consumer_name: consumer_name,
            batch_size: 3,
            test_pid: self(),
@@ -669,10 +675,10 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
         consumer =
           case mode do
             :durable -> create_durable("ack_all", ack_policy: :all)
-            :ephemeral -> %Consumer{stream_name: @stream_name, ack_policy: :all}
+            :ephemeral -> %Consumer{stream_name: stream_name(), ack_policy: :all}
           end
 
-        {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{@stream_name}.>")
+        {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{stream_name()}.>")
         publish_messages(Enum.map(1..count, &Integer.to_string/1))
         pid = start_controlled(consumer, 3)
 
@@ -708,7 +714,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
         flush: flush
       } do
         consumer = create_durable("ack_all_outcomes", ack_policy: :all)
-        {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{@stream_name}.#{consumer}.>")
+        {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{stream_name()}.#{consumer}.>")
         batch_size = if flush == :full, do: 3, else: 4
         pid = start_controlled(consumer, batch_size)
         ref = Process.monitor(pid)
@@ -805,7 +811,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
     end
 
     test "accepts the default explicit ack policy in batch mode" do
-      consumer = %Consumer{stream_name: @stream_name}
+      consumer = %Consumer{stream_name: stream_name()}
       publish_messages(["default"])
       start_supervised!({BatchPullConsumer, consumer: consumer, batch_size: 3, test_pid: self()})
       assert_receive {:connected, %{name: name}}
@@ -815,7 +821,7 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
 
     test "allows batch_size 1 with any ack_policy (no validation needed)" do
       consumer = %Consumer{
-        stream_name: @stream_name,
+        stream_name: stream_name(),
         ack_policy: :explicit,
         deliver_policy: :all
       }
