@@ -200,6 +200,34 @@ defmodule Gnat.Jetstream.API.StreamTest do
     assert :ok = Stream.delete(:gnat, "STREAM-SUBJECT-DELETE-MARKER-TTL")
   end
 
+  @tag :message_schedules
+  test "create a stream with support for scheduled messages" do
+    stream = %Stream{
+      name: "STREAM-ALLOW-MSG-SCHEDULES",
+      subjects: ["schedules.publish", "schedules.executed"],
+      allow_msg_schedules: true
+    }
+
+    assert {:ok, _response} = Stream.create(:gnat, stream)
+
+    :ok =
+      Gnat.pub(:gnat, "schedules.publish", "some schedule",
+        headers: [
+          {"Nats-Schedule", "@every 1s"},
+          {"Nats-Schedule-Target", "schedules.executed"}
+        ]
+      )
+
+    :timer.sleep(1500)
+
+    {:ok, %{data: "some schedule"}} =
+      Stream.get_message(:gnat, "STREAM-ALLOW-MSG-SCHEDULES", %{
+        last_by_subj: "schedules.executed"
+      })
+
+    assert :ok = Stream.delete(:gnat, "STREAM-ALLOW-MSG-SCHEDULES")
+  end
+
   test "updating a stream" do
     stream = %Stream{name: "UPDATE_TEST", subjects: ["STREAM_TEST"]}
     assert {:ok, _response} = Stream.create(:gnat, stream)

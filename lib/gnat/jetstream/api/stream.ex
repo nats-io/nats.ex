@@ -15,6 +15,8 @@ defmodule Gnat.Jetstream.API.Stream do
 
   * `:allow_direct` - Allow higher performance, direct access to get individual messages. E.g. KeyValue
   * `:allow_msg_ttl` - Allow header initiated per-message TTLs.
+  * `:allow_msg_schedules` - Allows the scheduling of messages. See
+    [Scheduling headers](https://docs.nats.io/reference/jetstream/api/headers?_highlight=schedule#scheduled-messages).
   * `:allow_rollup_hdrs` - allows the use of the Nats-Rollup header to replace all contents of a stream,
     or subject in a stream, with a single new message.
   * `:deny_delete` - restricts the ability to delete messages from a stream via the API. Cannot be changed
@@ -76,6 +78,7 @@ defmodule Gnat.Jetstream.API.Stream do
   defstruct [
     :allow_direct,
     :allow_msg_ttl,
+    :allow_msg_schedules,
     :allow_rollup_hdrs,
     :compression,
     :deny_delete,
@@ -132,6 +135,7 @@ defmodule Gnat.Jetstream.API.Stream do
   @type t :: %__MODULE__{
           allow_direct: nil | boolean(),
           allow_msg_ttl: nil | boolean(),
+          allow_msg_schedules: nil | boolean(),
           allow_rollup_hdrs: nil | boolean(),
           compression: nil | binary(),
           deny_delete: nil | boolean(),
@@ -533,6 +537,7 @@ defmodule Gnat.Jetstream.API.Stream do
       template_owner: Map.get(stream, "template_owner"),
       allow_direct: Map.get(stream, "allow_direct"),
       allow_msg_ttl: Map.get(stream, "allow_msg_ttl"),
+      allow_msg_schedules: Map.get(stream, "allow_msg_schedules"),
       allow_rollup_hdrs: Map.get(stream, "allow_rollup_hdrs"),
       deny_delete: Map.get(stream, "deny_delete"),
       deny_purge: Map.get(stream, "deny_purge"),
