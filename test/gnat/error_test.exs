@@ -1,28 +1,48 @@
-defmodule Gnat.ServerReplyTest do
+defmodule Gnat.ErrorTest do
   use ExUnit.Case, async: true
   import ExUnit.CaptureLog
   alias Gnat.Services.Service
 
   defmodule Server do
     use Gnat.Server
-    def request(message), do: Gnat.ServerReplyTest.reply(message)
-    def error(message, error), do: Gnat.ServerReplyTest.handle_error(message, error)
+    def request(message), do: Gnat.ErrorTest.reply(message)
+    def error(message, error), do: Gnat.ErrorTest.handle_error(message, error)
   end
 
   defmodule ServiceServer do
     use Gnat.Services.Server
-    def request(message, _endpoint, _group), do: Gnat.ServerReplyTest.reply(message)
-    def error(message, error), do: Gnat.ServerReplyTest.handle_error(message, error)
+    def request(message, _endpoint, _group), do: Gnat.ErrorTest.reply(message)
+    def error(message, error), do: Gnat.ErrorTest.handle_error(message, error)
   end
 
   defmodule DefaultServer do
     use Gnat.Server
-    def request(message), do: Gnat.ServerReplyTest.reply(message)
+    def request(message), do: Gnat.ErrorTest.reply(message)
   end
 
   defmodule DefaultServiceServer do
     use Gnat.Services.Server
-    def request(message, _endpoint, _group), do: Gnat.ServerReplyTest.reply(message)
+    def request(message, _endpoint, _group), do: Gnat.ErrorTest.reply(message)
+  end
+
+  defmodule ExitFailServer do
+    use Gnat.Server
+    def request(_message), do: Gnat.pub(:non_existent_gnat, "X", "Y")
+  end
+
+  defmodule ExitFailServiceServer do
+    use Gnat.Services.Server
+    def request(_message, _endpoint, _group), do: Gnat.pub(:non_existent_gnat, "X", "Y")
+  end
+
+  defmodule RaiseServer do
+    use Gnat.Server
+    def request(_message), do: raise("TEST EXCEPTION")
+  end
+
+  defmodule RaiseServiceServer do
+    use Gnat.Services.Server
+    def request(_message, _endpoint, _group), do: raise("TEST EXCEPTION")
   end
 
   def reply(%{body: "valid"}), do: {:reply, "valid response"}
@@ -76,10 +96,7 @@ defmodule Gnat.ServerReplyTest do
 
   def handle_telemetry(_event, _measurements, _metadata, _config), do: :ok
 
-  for {kind, responder, default_responder} <- [
-        {:server, Server, DefaultServer},
-        {:service, ServiceServer, DefaultServiceServer}
-      ] do
+  for {kind, responder} <- [server: Server, service: ServiceServer] do
     test "#{kind} invokes the error callback when a reply exceeds max_payload", context do
       task = request(context, "oversized")
       execute(unquote(kind), unquote(responder), context)
@@ -108,7 +125,9 @@ defmodule Gnat.ServerReplyTest do
       assert_error_accounting(unquote(kind), context, 2)
       assert_valid_reply(unquote(kind), unquote(responder), context, 2)
     end
+  end
 
+  for {kind, default_responder} <- [server: DefaultServer, service: DefaultServiceServer] do
     test "#{kind} default error callback logs a rejected reply", context do
       task = request(context, "oversized")
       log = capture_log(fn -> execute(unquote(kind), unquote(default_responder), context) end)
@@ -116,6 +135,24 @@ defmodule Gnat.ServerReplyTest do
       assert {:error, :timeout} = Task.await(task)
       assert_error_accounting(unquote(kind), context)
       assert_valid_reply(unquote(kind), unquote(default_responder), context)
+    end
+  end
+
+  for {kind, exit_fail_responder} <- [server: ExitFailServer, service: ExitFailServiceServer] do
+    test "#{kind} catches a GenServer call process exit", context do
+      task = request(context, "valid")
+      log = capture_log(fn -> execute(unquote(kind), unquote(exit_fail_responder), context) end)
+      assert log =~ ":exit"
+      assert {:error, :timeout} = Task.await(task)
+    end
+  end
+
+  for {kind, raise_responder} <- [server: RaiseServer, service: RaiseServiceServer] do
+    test "#{kind} catches an exception", context do
+      task = request(context, "valid")
+      log = capture_log(fn -> execute(unquote(kind), unquote(raise_responder), context) end)
+      assert log =~ "TEST EXCEPTION"
+      assert {:error, :timeout} = Task.await(task)
     end
   end
 

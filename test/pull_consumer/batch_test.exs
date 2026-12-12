@@ -254,27 +254,28 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       end
     end
 
-    for {action, exception} <- [raise: RuntimeError, invalid: CaseClauseError] do
-      @tag handler_action: action, handler_exception: exception
-      test "handler #{action} leaves failed and unprocessed messages pending", %{
-        handler_action: action,
-        handler_exception: exception
+    for action <- [:raise, :invalid] do
+      @tag handler_action: action
+      test "handler #{action} sends nack for the message", %{
+        handler_action: action
       } do
         consumer = create_durable("failure")
-        publish_messages(["1", "2", "3"])
-        pid = start_controlled(consumer, 3)
-        ref = Process.monitor(pid)
+        {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{stream_name()}.#{consumer}.>")
+        publish_messages(["1", "2"])
+        pid = start_controlled(consumer, 2)
 
-        assert_receive {:handling, ^pid, 1, %{body: "1"}}
+        assert_receive {:handling, ^pid, 1, %{body: "1", reply_to: ack_topic}}
         send(pid, :ack)
-        assert_receive {:handling, ^pid, 2, %{body: "2"}}
+        assert_receive {:handling, ^pid, 2, %{body: "2", reply_to: nack_topic}}
         send(pid, action)
-        assert_receive {:DOWN, ^ref, :process, ^pid, {reason, stacktrace}}
-        assert %{__struct__: ^exception} = Exception.normalize(:error, reason, stacktrace)
 
-        info = await_pending(consumer, 2)
-        assert info.ack_floor.stream_seq == 1
-        refute_receive {:handling, ^pid, 3, _}
+        assert_receive {:msg, %{topic: ^ack_topic, body: ""}}
+        assert_receive {:msg, %{topic: ^nack_topic, body: "-NAK"}}
+        assert_receive {:handling, ^pid, 2, %{body: "2"}}, 3_000
+        await_pending(consumer, 1)
+
+        send(pid, :ack)
+        await_pending(consumer, 0)
       end
     end
 
@@ -335,22 +336,29 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       refute_receive {:msg, %{topic: ^noreply_topic}}
     end
 
-    test "does not swallow handler exits while flushing a partial buffer" do
-      consumer = create_durable("reset_failure")
-      pid = start_controlled(consumer, 3, ControlledConsumer, request_expires: 1_000_000_000)
-      ref = Process.monitor(pid)
-      assert_receive {:connected, ^pid}
-      assert_receive {:status, ^pid, "404"}
-      publish_messages(["1", "2"])
-      await_buffer(pid, 2)
-      reconnect(pid, :heartbeat_expired)
+    for action <- [:raise, :exit] do
+      @tag handler_action: action
+      test "preserves negative acknowledgements and noreply while flushing a partial buffer on handler #{action}",
+           %{
+             handler_action: action
+           } do
+        consumer = create_durable("reset_failure")
+        {:ok, _} = Gnat.sub(:gnat, self(), "$JS.ACK.#{stream_name()}.#{consumer}.>")
+        pid = start_controlled(consumer, 2, ControlledConsumer, request_expires: 1_000_000_000)
+        assert_receive {:connected, ^pid}
+        assert_receive {:status, ^pid, "404"}
+        publish_messages(["failure"])
+        await_buffer(pid, 1)
+        reconnect(pid, :heartbeat_expired)
 
-      assert_receive {:handling, ^pid, 1, %{body: "1"}}
-      send(pid, :exit)
-      assert_receive {:DOWN, ^ref, :process, ^pid, :handler_exit}
-      await_pending(consumer, 2)
-      refute_receive {:handling, ^pid, 2, _}
-      refute_receive {:connected, ^pid}
+        assert_receive {:handling, ^pid, 1, %{body: "failure", reply_to: nack_topic}}
+        send(pid, action)
+        assert_receive {:connected, ^pid}
+        assert_receive {:msg, %{topic: ^nack_topic, body: "-NAK"}}
+        assert_receive {:handling, ^pid, 1, %{body: "failure"}}
+        send(pid, :ack)
+        await_pending(consumer, 0)
+      end
     end
 
     test "processes a full batch of messages" do
@@ -707,7 +715,8 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
       end
     end
 
-    for action <- [:nack, :term, :noreply], flush <- [:full, :expired, :reconnect] do
+    for action <- [:nack, :term, :noreply, :raise, :exit],
+        flush <- [:full, :expired, :reconnect] do
       @tag handler_action: action, flush: flush
       test "ack all rejects #{action} without acknowledging the #{flush} batch", %{
         handler_action: action,
@@ -736,9 +745,8 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
         assert %ArgumentError{} = error
 
         assert error.message =~
-                 "ack_policy: :all requires handle_message/2 to return {:ack, state}"
+                 "ack_policy: :all requires handle_message/2 (or error/3) to return {:ack, state}"
 
-        assert error.message =~ inspect(action)
         assert error.message =~ "ack_policy: :explicit"
 
         info = await_pending(consumer, 3)
@@ -746,38 +754,6 @@ defmodule Gnat.Jetstream.PullConsumer.BatchTest do
         refute_receive {:handling, ^pid, 3, _}
         refute_receive {:msg, _}
         refute_receive {:connected, ^pid}
-      end
-    end
-
-    for action <- [:raise, :exit] do
-      @tag handler_action: action
-      test "ack all leaves the whole batch pending on handler #{action}", %{
-        handler_action: action
-      } do
-        consumer = create_durable("ack_all_failure", ack_policy: :all)
-        publish_messages(["1", "2", "3"])
-        pid = start_controlled(consumer, 3)
-        ref = Process.monitor(pid)
-        assert_receive {:handling, ^pid, 1, %{body: "1"}}
-        send(pid, :ack)
-        assert_receive {:handling, ^pid, 2, %{body: "2"}}
-        send(pid, action)
-        assert_receive {:DOWN, ^ref, :process, ^pid, reason}
-
-        case action do
-          :raise ->
-            {error, stacktrace} = reason
-
-            assert %RuntimeError{message: "handler failed"} =
-                     Exception.normalize(:error, error, stacktrace)
-
-          :exit ->
-            assert reason == :handler_exit
-        end
-
-        info = await_pending(consumer, 3)
-        assert info.ack_floor.stream_seq == 0
-        refute_receive {:handling, ^pid, 3, _}
       end
     end
 
