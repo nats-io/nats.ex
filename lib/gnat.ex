@@ -54,7 +54,10 @@ defmodule Gnat do
   * `inbox` - Subscribe to the request inbox on connect. Defaults to `true`. Set it to `false` for a
     connection that only publishes and subscribes, for example to a server that refuses the inbox
     subscription; `request/4` and `request_multi/4` then return `{:error, :no_inbox}`
-  * `no_responders` - Enable the no responders behavior (see `Gnat.request/4`)
+  * `no_responders` - Ask the server to answer a request that has no subscribers right away, so
+    `request/4` and `request_multi/4` return `{:error, :no_responders}` instead of waiting for the
+    timeout (see `Gnat.request/4`). Defaults to `true`, as in the other NATS clients. It needs
+    header support, so it is off when `headers: false` or the server doesn't support headers
   * `name` - The client name reported by NATS monitoring endpoints
   * `nkey_seed` - The nkey seed used to sign the server's nonce: a zero-arity function that
     returns the nkey seed as a binary. A binary is also accepted for backward compatibility, but
@@ -172,7 +175,7 @@ defmodule Gnat do
     tls_first: false,
     inbox_prefix: "_INBOX.",
     inbox: true,
-    no_responders: false
+    no_responders: true
   }
 
   @request_sid 0
@@ -385,10 +388,10 @@ defmodule Gnat do
 
   ## No Responders
 
-  If you send a request to a topic that has no registered listeners, it is sometimes convenient to find out
-  right away, rather than waiting for a timeout to occur. In order to support this use-case, you can start
-  your Gnat connection with the `no_responders: true` option and this function will return very quickly with
-  an `{:error, :no_responders}` value. This behavior also works with `request_multi/4`
+  If you send a request to a topic that has no registered listeners, the server tells the client right away,
+  and this function returns `{:error, :no_responders}` instead of waiting for the `receive_timeout`. This
+  behavior also works with `request_multi/4`. It is on by default; start your Gnat connection with
+  `no_responders: false` to wait for the timeout instead
 
   ## No Inbox
 
