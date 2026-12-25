@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.21.1
+
+* Security: a message with a header block that can't be parsed no longer stops the connection. The server doesn't check header blocks, so any client allowed to publish to a subscribed subject could trigger this, repeatedly if the message was stored in a JetStream stream. The message is now delivered with `headers: []` and a warning is logged, as in the Go client.
+* Received header names can now contain any character except a colon, as in the Go client. Previously a name such as `trace/id` made the whole header block unreadable. A header continued on a second line, which NATS doesn't allow, now makes the block malformed.
+* Security: header names and values that contain a carriage return or line feed now raise an `ArgumentError` in `Gnat.pub/4`, `Gnat.request/4` and `Gnat.request_multi/4`. Previously they could add headers to the message or make it unreadable.
+* Security: the `Gnat.Jetstream.API.KV` functions that take a key now raise an `ArgumentError` when a whole token of the key or bucket name is `*` or `>`. Previously `get_value/3` could return the value of another key, and `purge_key/4` could remove other keys. If you used `purge_key/4` with a wildcard on purpose, use `Gnat.Jetstream.API.Stream.purge(conn, "KV_" <> bucket)` to empty the bucket, or `Stream.purge(conn, "KV_" <> bucket, nil, %{filter: "$KV.#{bucket}.users.>"})` to remove matching keys.
+* Security: a message on a subject with non-ASCII or control bytes, or a server error that quotes a subject containing `'` or invalid UTF-8, no longer blocks the connection until it is closed for a missing PONG.
+
 ## 1.21.0
 
 * `Gnat.Jetstream.API.Stream` now supports the `:allow_msg_schedules` stream setting, which lets a stream accept scheduled messages (nats-server 2.12+). Thanks to @azhi for #255
