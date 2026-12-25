@@ -325,9 +325,23 @@ defmodule GnatTest do
   end
 
   @tag timeout: 100
-  test "request-reply timeout" do
+  test "request-reply no_responders is on by default" do
     topic = "nobody-is-listening-to-this-topic"
     {:ok, pid} = Gnat.start_link()
+    assert {:error, :no_responders} = Gnat.request(pid, topic, "ohai")
+  end
+
+  @tag timeout: 100
+  test "request-reply timeout" do
+    topic = "nobody-is-listening-to-this-topic"
+    {:ok, pid} = Gnat.start_link(%{no_responders: false})
+    assert {:error, :timeout} = Gnat.request(pid, topic, "ohai", receive_timeout: 5)
+  end
+
+  @tag timeout: 100
+  test "request-reply without headers waits for the timeout" do
+    topic = "nobody-is-listening-to-this-topic"
+    {:ok, pid} = Gnat.start_link(%{headers: false})
     assert {:error, :timeout} = Gnat.request(pid, topic, "ohai", receive_timeout: 5)
   end
 
@@ -381,6 +395,14 @@ defmodule GnatTest do
     topic = "nobody.is.home"
     {:ok, pid} = Gnat.start_link(%{no_responders: true})
     assert {:error, :no_responders} = Gnat.request_multi(pid, topic, "ohai", max_messages: 2)
+  end
+
+  test "request_multi with no_responders disabled returns no messages" do
+    topic = "nobody.is.home"
+    {:ok, pid} = Gnat.start_link(%{no_responders: false})
+
+    assert {:ok, []} =
+             Gnat.request_multi(pid, topic, "ohai", max_messages: 2, receive_timeout: 50)
   end
 
   defp spin_up_echo_server_on_topic(ready, gnat, topic) do

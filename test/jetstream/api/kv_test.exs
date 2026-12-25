@@ -54,7 +54,8 @@ defmodule Gnat.Jetstream.API.KVTest do
   end
 
   test "create_key/4 returns error" do
-    assert {:error, :timeout} = KV.create_key(:gnat, "KEY_CREATE_TEST", "foo", "bar", timeout: 1)
+    assert {:error, :no_responders} =
+             KV.create_key(:gnat, "KEY_CREATE_TEST", "foo", "bar", timeout: 1)
   end
 
   describe "conditional create" do
@@ -377,7 +378,7 @@ defmodule Gnat.Jetstream.API.KVTest do
   end
 
   test "delete_key/3 returns error" do
-    assert {:error, :timeout} = KV.delete_key(:gnat, "KEY_DELETE_TEST", "foo", timeout: 1)
+    assert {:error, :no_responders} = KV.delete_key(:gnat, "KEY_DELETE_TEST", "foo", timeout: 1)
   end
 
   test "purge_key/3 purges a key" do
@@ -389,7 +390,7 @@ defmodule Gnat.Jetstream.API.KVTest do
   end
 
   test "purge_key/3 returns error" do
-    assert {:error, :timeout} = KV.purge_key(:gnat, "KEY_PURGE_TEST", "foo", timeout: 1)
+    assert {:error, :no_responders} = KV.purge_key(:gnat, "KEY_PURGE_TEST", "foo", timeout: 1)
   end
 
   test "keys with a wildcard token are rejected and leave the bucket unchanged" do
@@ -442,7 +443,8 @@ defmodule Gnat.Jetstream.API.KVTest do
   end
 
   test "put_value/4 returns error" do
-    assert {:error, :timeout} = KV.put_value(:gnat, "KEY_PUT_TEST", "foo", "baz", timeout: 1)
+    assert {:error, :no_responders} =
+             KV.put_value(:gnat, "KEY_PUT_TEST", "foo", "baz", timeout: 1)
   end
 
   test "put_value returns server errors without reporting a successful write" do
