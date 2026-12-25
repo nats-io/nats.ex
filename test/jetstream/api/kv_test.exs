@@ -392,6 +392,47 @@ defmodule Gnat.Jetstream.API.KVTest do
     assert {:error, :timeout} = KV.purge_key(:gnat, "KEY_PURGE_TEST", "foo", timeout: 1)
   end
 
+  test "keys with a wildcard token are rejected and leave the bucket unchanged" do
+    bucket = "KEY_WILDCARD_TEST"
+    {:ok, _} = KV.create_bucket(:gnat, bucket)
+    expected = %{"alice" => "a", "admin.code" => "b"}
+    for {key, value} <- expected, do: :ok = KV.put_value(:gnat, bucket, key, value)
+
+    for key <- ["*", ">", "admin.*", "admin.>", "*.code"],
+        operation <- [
+          &KV.get_value(:gnat, bucket, &1),
+          &KV.purge_key(:gnat, bucket, &1),
+          &KV.delete_key(:gnat, bucket, &1),
+          &KV.put_value(:gnat, bucket, &1, "x"),
+          &KV.create_key(:gnat, bucket, &1, "x")
+        ] do
+      assert_raise ArgumentError, ~r/invalid key/, fn -> operation.(key) end
+    end
+
+    assert_raise ArgumentError, ~r/invalid bucket name/, fn ->
+      KV.purge_key(:gnat, bucket <> ".*", "code")
+    end
+
+    assert {:ok, ^expected} = KV.contents(:gnat, bucket)
+    assert :ok = Stream.purge(:gnat, "KV_" <> bucket, nil, %{filter: "$KV.#{bucket}.admin.>"})
+    assert {:ok, %{"alice" => "a"}} == KV.contents(:gnat, bucket)
+    assert :ok = KV.delete_bucket(:gnat, bucket)
+  end
+
+  test "keys outside the official character set still work" do
+    bucket = "KEY_COMPAT_TEST"
+    {:ok, _} = KV.create_bucket(:gnat, bucket)
+
+    for key <- ["user:1", "a@b.com", "foo*", "a>b", "é", :atom, 42] do
+      assert :ok = KV.put_value(:gnat, bucket, key, "v")
+      assert "v" = KV.get_value(:gnat, bucket, key)
+    end
+
+    assert {:ok, contents} = KV.contents(:gnat, bucket)
+    assert contents["é"] == "v"
+    assert :ok = KV.delete_bucket(:gnat, bucket)
+  end
+
   test "put_value/4 updates a key" do
     assert {:ok, _} = KV.create_bucket(:gnat, "KEY_PUT_TEST")
     assert :ok = KV.create_key(:gnat, "KEY_PUT_TEST", "foo", "bar")

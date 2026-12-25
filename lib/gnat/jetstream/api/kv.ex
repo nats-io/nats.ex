@@ -4,6 +4,17 @@ defmodule Gnat.Jetstream.API.KV do
 
   Learn about the Key/Value store: https://docs.nats.io/nats-concepts/jetstream/key-value-store
 
+  ## Keys
+
+  A key can't contain `*` or `>` as a whole token, such as `"*"` or `"users.>"`, because NATS
+  would treat it as a wildcard that matches other keys. The functions that take a key raise
+  `ArgumentError` for these, and for bucket names with such a token.
+
+  Another client can still have stored such a key, so `keys/2` and `contents/3` can return one.
+  To remove it, or to remove many keys at once, purge the bucket's stream with a filter:
+
+      Gnat.Jetstream.API.Stream.purge(conn, "KV_my_bucket", nil, %{filter: "$KV.my_bucket.users.>"})
+
   ## Consuming KV changes from a custom PullConsumer
 
   `watch/3` covers the common "push consumer" use case for reacting to bucket
@@ -493,6 +504,8 @@ defmodule Gnat.Jetstream.API.KV do
   end
 
   defp key_name(bucket_name, key) do
+    Gnat.Validation.no_wildcard!("#{bucket_name}", "bucket name")
+    Gnat.Validation.no_wildcard!("#{key}", "key")
     "#{@subject_prefix}#{bucket_name}.#{key}"
   end
 

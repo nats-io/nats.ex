@@ -3,6 +3,7 @@ defmodule Gnat.Parsec do
   defstruct partial: nil, pending: nil
 
   import NimbleParsec
+  require Logger
 
   @info_keys Map.new(
                ~w(acc_is_sys api_lvl auth_required client_id client_ip cluster cluster_dynamic
@@ -12,7 +13,15 @@ defmodule Gnat.Parsec do
                &{Atom.to_string(&1), &1}
              )
 
-  subject = ascii_string([?!..?~], min: 1)
+  # The server ends an argument only at a space, tab, CR or LF, and passes every other byte of a
+  # subject through unchanged. A byte refused here would leave the frame unparsed, and with it
+  # everything the server sends afterwards.
+  # `ascii_string` would re-encode bytes above 127, so the binary is built from the raw bytes.
+  subject =
+    ascii_char(not: ?\s, not: ?\t, not: ?\r, not: ?\n)
+    |> times(min: 1)
+    |> reduce({:erlang, :list_to_binary, []})
+
   length = integer(min: 1)
   sid = integer(min: 1)
 
@@ -60,11 +69,18 @@ defmodule Gnat.Parsec do
     |> ascii_char([?o, ?O])
     |> ascii_char([?k, ?K])
 
+  # Errors quote the offending subject, which can itself contain quotes and any other byte.
+  err_message =
+    lookahead_not(string("'\r\n"))
+    |> ascii_char(not: ?\r, not: ?\n)
+    |> repeat()
+    |> reduce({:erlang, :list_to_binary, []})
+
   err =
     replace(op_err, :err)
     |> ignore(whitespace)
     |> ignore(string("'"))
-    |> optional(utf8_string([not: ?'], min: 1))
+    |> concat(err_message)
     |> ignore(string("'\r\n"))
 
   msg =
@@ -167,7 +183,7 @@ defmodule Gnat.Parsec do
         case binary do
           <<headers_bin::binary-size(^header_length), payload::binary-size(^payload_length),
             "\r\n", rest::binary>> ->
-            {:ok, status, description, headers} = parse_headers(headers_bin)
+            {status, description, headers} = parse_headers_or_empty(headers_bin, subject)
             {new_partial, new_pending, more} = parse_commands(rest, [])
 
             {%{state | partial: new_partial, pending: new_pending},
@@ -240,6 +256,22 @@ defmodule Gnat.Parsec do
     end
   end
 
+  # The server does not check header blocks, so any publisher can send one that is malformed.
+  # Like the Go client, deliver the message without headers instead of failing the connection.
+  defp parse_headers_or_empty(block, subject) do
+    case parse_headers(block) do
+      {:ok, status, description, headers} ->
+        {status, description, headers}
+
+      {:error, reason} ->
+        Logger.warning(
+          "Gnat received a message on #{inspect(subject)} with a malformed header block: #{reason}"
+        )
+
+        {nil, nil, []}
+    end
+  end
+
   def parse_headers("NATS/1.0" <> rest) do
     case String.split(rest, "\r\n", parts: 2) do
       [" " <> status, headers] ->
@@ -291,7 +323,7 @@ defmodule Gnat.Parsec do
     case rest do
       <<headers::size(^header_length)-binary, payload::size(^payload_length)-binary, "\r\n",
         rest::binary>> ->
-        {:ok, status, description, headers} = parse_headers(headers)
+        {status, description, headers} = parse_headers_or_empty(headers, subject)
         {:ok, {:hmsg, subject, sid, reply_to, status, description, headers, payload}, rest}
 
       _other ->

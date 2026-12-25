@@ -50,6 +50,60 @@ defmodule Gnat.ProtocolValidationTest do
     end
   end
 
+  test "line breaks in header names and values are rejected without revealing the value" do
+    for {name, value} <- [
+          {"x", "secret\r\nx-role: admin"},
+          {"x", "secret\r\n\r\nbody"},
+          {"x", "secret\n"},
+          {"x", "secret\r"},
+          {"x", ["secret", [?\r, "\n"]]},
+          {"x\r\ny", "secret"},
+          {"x\n", "secret"}
+        ],
+        send <- [&Gnat.pub/4, &Gnat.request/4, &Gnat.request_multi/4] do
+      error =
+        assert_raise ArgumentError, ~r/invalid header/, fn ->
+          send.(self(), "topic", "payload", headers: [{"ok", "fine"}, {name, value}])
+        end
+
+      refute error.message =~ "secret"
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "a malformed header block from another client leaves the connection running" do
+    {:ok, conn} = Gnat.start_link()
+    topic = "validation.#{System.unique_integer([:positive])}.é'"
+    {:ok, sid} = Gnat.sub(conn, self(), topic)
+    {:ok, socket} = :gen_tcp.connect(~c"localhost", 4222, [:binary, active: false])
+    {:ok, "INFO " <> _} = :gen_tcp.recv(socket, 0, 1_000)
+    block = "NATS/1.0\r\nfoo\r\n\r\n"
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok =
+          :gen_tcp.send(socket, [
+            ~s(CONNECT {"verbose":false,"headers":true}\r\n),
+            [
+              "HPUB ",
+              topic,
+              " #{byte_size(block)} #{byte_size(block) + 3}\r\n",
+              block,
+              "bad\r\n"
+            ],
+            ["PUB ", topic, " 4\r\ngood\r\n"]
+          ])
+
+        assert_receive {:msg, %{sid: ^sid, topic: ^topic, body: "bad", headers: []}}
+        assert_receive {:msg, %{sid: ^sid, topic: ^topic, body: "good"}}
+      end)
+
+    assert log =~ "malformed header block"
+    :ok = :gen_tcp.close(socket)
+    assert :ok = Gnat.stop(conn)
+  end
+
   test "both request APIs reject invalid subjects before registering a request" do
     for topic <- @invalid_subjects,
         request <- [&Gnat.request/4, &Gnat.request_multi/4],

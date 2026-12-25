@@ -1,11 +1,86 @@
 defmodule Gnat.ParsecTest do
   use ExUnit.Case, async: true
+  import ExUnit.CaptureLog
   alias Gnat.Parsec
 
   test "parsing a complete message" do
     {parser_state, [parsed_message]} = Parsec.new() |> Parsec.parse("MSG topic 13 4\r\ntest\r\n")
     assert parser_state.partial == nil
     assert parsed_message == {:msg, "topic", 13, nil, "test"}
+  end
+
+  test "subjects and replies keep every byte that isn't a delimiter" do
+    for byte <- 0..255, byte not in [?\s, ?\t, ?\r, ?\n] do
+      subject = <<"a.", byte, "b">>
+      reply = <<byte>>
+
+      assert {%{partial: nil}, [{:msg, ^subject, 1, ^reply, "x"}, :ping]} =
+               Parsec.parse(Parsec.new(), "MSG #{subject} 1 #{reply} 1\r\nx\r\nPING\r\n")
+    end
+
+    assert {%{partial: nil}, [{:hmsg, "orders.é", 1, nil, nil, nil, [{"a", "b"}], "x"}]} =
+             Parsec.parse(
+               Parsec.new(),
+               "HMSG orders.é 1 17 18\r\nNATS/1.0\r\na:b\r\n\r\nx\r\n"
+             )
+  end
+
+  test "errors that quote an unusual subject don't block later commands" do
+    for subject <- ["it's", "é", <<255>>, "a'"] do
+      message = "Permissions Violation for Publish to \"" <> subject <> "\""
+
+      assert {%{partial: nil}, [{:error, ^message}, :ping]} =
+               Parsec.parse(Parsec.new(), "-ERR '" <> message <> "'\r\nPING\r\n")
+    end
+  end
+
+  test "header names can contain anything but a colon, as in the Go client" do
+    block =
+      "NATS/1.0\r\nX-Role: admin\r\ntrace/id:1\r\nuser id: a:b \r\né: ü\r\n: skipped\r\nempty:\r\ncr: a\rb\r\n\r\n"
+
+    size = byte_size(block)
+
+    assert {_, [{:hmsg, "t", 1, nil, nil, nil, headers, "x"}]} =
+             Parsec.parse(Parsec.new(), "HMSG t 1 #{size} #{size + 1}\r\n#{block}x\r\n")
+
+    assert headers == [
+             {"x-role", "admin"},
+             {"trace/id", "1"},
+             {"user id", "a:b"},
+             {"é", "ü"},
+             {"empty", ""},
+             {"cr", "a b"}
+           ]
+
+    # received headers can be forwarded
+    assert headers |> Gnat.Headers.encode() |> IO.iodata_to_binary() |> is_binary()
+  end
+
+  test "a malformed header block is delivered as a message without headers" do
+    for block <- [
+          "NATS/1.0\r\nfoo\r\n\r\n",
+          "NATS/1.0\r\nfoo: a\r\n folded\r\n\r\n",
+          "NATS/1.0\r\nfoo: a\r\n\r\nrest\r\n\r\n",
+          "NATS/1.0",
+          "BOGUS\r\n\r\n"
+        ] do
+      size = byte_size(block)
+      head = "HMSG t 1 #{size} #{size + 1}\r\n"
+
+      log =
+        capture_log(fn ->
+          assert {%{partial: nil}, [{:hmsg, "t", 1, nil, nil, nil, [], "x"}, :ping]} =
+                   Parsec.parse(Parsec.new(), head <> block <> "x\r\nPING\r\n")
+
+          # the same frame split between the command line and the body
+          {state, []} = Parsec.parse(Parsec.new(), head)
+
+          assert {%{partial: nil}, [{:hmsg, "t", 1, nil, nil, nil, [], "x"}, :ping]} =
+                   Parsec.parse(state, block <> "x\r\nPING\r\n")
+        end)
+
+      assert log =~ "malformed header block"
+    end
   end
 
   test "parsing a complete message with newlines in it" do

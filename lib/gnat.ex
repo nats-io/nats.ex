@@ -19,6 +19,10 @@ defmodule Gnat do
   They will only be present if the message was received from the NATS server with
   headers or a `reply_to` topic
 
+  The NATS server does not check headers, so a publisher can send a header block that can't be
+  parsed. Such a message is delivered with `headers: []` and a warning is logged. Don't treat a
+  missing header as permission to do something.
+
   * `gnat` - The Gnat connection
   * `topic` - The topic on which the message arrived
   * `body` - The raw payload of the message
@@ -338,7 +342,9 @@ defmodule Gnat do
   The header size includes the NATS version line and header delimiters.
   A `max_payload` value of `-1` disables the size limit.
 
-  Headers must be passed as a `t:headers()` value (a list of tuples).
+  Headers must be passed as a `t:headers()` value (a list of tuples). Header names and
+  values can't contain carriage returns or line feeds; these raise `ArgumentError` in the
+  caller before sending.
   Sending and parsing headers has more overhead than typical nats messages
   (see [the Nats 2.2 release notes for details](https://docs.nats.io/whats_new_22#message-headers)),
   so only use them when they are really valuable.
