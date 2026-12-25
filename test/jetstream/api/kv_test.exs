@@ -399,13 +399,7 @@ defmodule Gnat.Jetstream.API.KVTest do
     for {key, value} <- expected, do: :ok = KV.put_value(:gnat, bucket, key, value)
 
     for key <- ["*", ">", "admin.*", "admin.>", "*.code"],
-        operation <- [
-          &KV.get_value(:gnat, bucket, &1),
-          &KV.purge_key(:gnat, bucket, &1),
-          &KV.delete_key(:gnat, bucket, &1),
-          &KV.put_value(:gnat, bucket, &1, "x"),
-          &KV.create_key(:gnat, bucket, &1, "x")
-        ] do
+        operation <- key_operations(:gnat, bucket) do
       assert_raise ArgumentError, ~r/invalid key/, fn -> operation.(key) end
     end
 
@@ -419,18 +413,70 @@ defmodule Gnat.Jetstream.API.KVTest do
     assert :ok = KV.delete_bucket(:gnat, bucket)
   end
 
-  test "keys outside the official character set still work" do
-    bucket = "KEY_COMPAT_TEST"
-    {:ok, _} = KV.create_bucket(:gnat, bucket)
-
-    for key <- ["user:1", "a@b.com", "foo*", "a>b", "é", :atom, 42] do
-      assert :ok = KV.put_value(:gnat, bucket, key, "v")
-      assert "v" = KV.get_value(:gnat, bucket, key)
+  test "keys that the official clients reject raise before contacting the connection" do
+    for key <- [
+          "",
+          ".",
+          ".a",
+          "a.",
+          "a..b",
+          "user:1",
+          "a@b.com",
+          "a b",
+          "foo*",
+          "a>b",
+          "é",
+          "a\n",
+          nil,
+          :atom,
+          42
+        ],
+        operation <- key_operations(self(), "BUCKET") do
+      assert_raise ArgumentError, ~r/invalid key/, fn -> operation.(key) end
     end
 
-    assert {:ok, contents} = KV.contents(:gnat, bucket)
-    assert contents["é"] == "v"
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "bucket names that the official clients reject raise before contacting the connection" do
+    conn = self()
+
+    for bucket <- ["", "a.b", "*", ">", "a b", "a/b", "é", "a\n", nil, :atom],
+        operation <-
+          [
+            fn _ -> KV.create_bucket(conn, bucket) end,
+            fn _ -> KV.delete_bucket(conn, bucket) end,
+            fn _ -> KV.contents(conn, bucket) end,
+            fn _ -> KV.keys(conn, bucket) end,
+            fn _ -> KV.info(conn, bucket) end,
+            fn _ -> KV.watch(conn, bucket, fn _, _, _ -> :ok end) end
+          ] ++ key_operations(conn, bucket) do
+      assert_raise ArgumentError, ~r/invalid bucket name/, fn -> operation.("key") end
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "every character of the official key set works" do
+    bucket = "Key_Charset-TEST1"
+    {:ok, _} = KV.create_bucket(:gnat, bucket)
+
+    for key <- ["a", "-/_=", "AZ.az.09", "users/1.name=x_y-z", "_kv"] do
+      assert :ok = KV.put_value(:gnat, bucket, key, key)
+      assert ^key = KV.get_value(:gnat, bucket, key)
+    end
+
     assert :ok = KV.delete_bucket(:gnat, bucket)
+  end
+
+  defp key_operations(conn, bucket) do
+    [
+      &KV.get_value(conn, bucket, &1),
+      &KV.purge_key(conn, bucket, &1),
+      &KV.delete_key(conn, bucket, &1),
+      &KV.put_value(conn, bucket, &1, "x"),
+      &KV.create_key(conn, bucket, &1, "x")
+    ]
   end
 
   test "put_value/4 updates a key" do

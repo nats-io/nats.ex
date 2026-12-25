@@ -35,10 +35,18 @@ defmodule Gnat.Validation do
     :ok
   end
 
-  # `*` and `>` are wildcards only when they are a whole token.
-  def no_wildcard!(name, kind) do
-    if name |> String.split(".") |> Enum.any?(&(&1 in ["*", ">"])) do
-      raise ArgumentError, "invalid #{kind}: #{inspect(name)} contains a wildcard"
+  # The server doesn't check KV names, so clients do. These are the rules of ADR-6 and nats.go.
+  def kv_key!(key) do
+    unless is_binary(key) and key =~ ~r"\A[-/_=a-zA-Z0-9]+(\.[-/_=a-zA-Z0-9]+)*\z" do
+      raise ArgumentError, "invalid key: #{inspect(key)}"
+    end
+
+    :ok
+  end
+
+  def kv_bucket!(bucket) do
+    unless is_binary(bucket) and bucket =~ ~r"\A[a-zA-Z0-9_-]+\z" do
+      raise ArgumentError, "invalid bucket name: #{inspect(bucket)}"
     end
 
     :ok
