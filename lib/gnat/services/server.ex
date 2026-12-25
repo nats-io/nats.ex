@@ -44,14 +44,21 @@ defmodule Gnat.Services.Server do
               :ok | {:reply, iodata()} | {:error, term()}
 
   @doc """
-  Called when an error occured during the `request/1`. Automatically increments the error count
+  Called when an error occurred during the `request/1`. Automatically increments the error count
   and processing time stats for this service.
 
   If your `request/1` function returned `{:error, term}`, then the `term` you returned will be passed as the second argument.
+
   If an exception was raised during your `request/1` function, then the exception will be passed as the second argument.
-  If publishing a reply returns `{:error, reason}`, then `reason` is passed to this callback.
-  Failures publishing a reply from this callback are logged without invoking it again.
+
+  If a thrown value/an exit was caught during your `request/1` function, then the `{:throw | :exit, value}`
+  will be passed as the second argument.
+
   If your `request/1` function returned something other than the supported return types, then its return value will be passed as the second argument.
+
+  If publishing a reply returns `{:error, reason}`, then `reason` is passed to this callback.
+
+  Failures publishing a reply from this callback are logged without invoking it again.
   """
   @callback error(message :: Gnat.message(), error :: term()) :: :ok | {:reply, iodata()}
 
@@ -117,84 +124,99 @@ defmodule Gnat.Services.Server do
   end
 
   def execute(module, message, service) do
-    try do
-      endpoint = Map.get(service.subjects, message.topic)
-      %{group_name: group_name, name: endpoint_name} = endpoint
-      telemetry_tags = %{topic: message.topic, endpoint: endpoint_name, group: group_name}
+    endpoint = Map.get(service.subjects, message.topic)
+    %{group_name: group_name, name: endpoint_name} = endpoint
+    telemetry_tags = %{topic: message.topic, endpoint: endpoint_name, group: group_name}
 
-      case :timer.tc(fn -> apply(module, :request, [message, endpoint_name, group_name]) end) do
-        {_elapsed, :ok} ->
-          :done
+    case :timer.tc(fn -> apply(module, :request, [message, endpoint_name, group_name]) end) do
+      {_elapsed, :ok} ->
+        :done
 
-        {elapsed_micros, {:reply, data}} ->
-          case send_reply(message, data) do
-            :ok ->
-              :telemetry.execute(
-                [:gnat, :service_request],
-                %{latency: elapsed_micros},
-                telemetry_tags
-              )
+      {elapsed_micros, {:reply, data}} ->
+        case send_reply(message, data) do
+          :ok ->
+            :telemetry.execute(
+              [:gnat, :service_request],
+              %{latency: elapsed_micros},
+              telemetry_tags
+            )
 
-              Service.record_request(endpoint, elapsed_micros)
+            Service.record_request(endpoint, elapsed_micros)
 
-            {:error, reason} ->
-              execute_error(module, message, reason)
+          {:error, reason} ->
+            execute_error(module, message, reason)
 
-              :telemetry.execute(
-                [:gnat, :service_error],
-                %{latency: elapsed_micros},
-                telemetry_tags
-              )
+            :telemetry.execute(
+              [:gnat, :service_error],
+              %{latency: elapsed_micros},
+              telemetry_tags
+            )
 
-              Service.record_error(endpoint, elapsed_micros)
-          end
+            Service.record_error(endpoint, elapsed_micros)
+        end
 
-        {elapsed_micros, {:error, error}} ->
-          execute_error(module, message, error)
-          :telemetry.execute([:gnat, :service_error], %{latency: elapsed_micros}, telemetry_tags)
-          Service.record_error(endpoint, elapsed_micros)
+      {elapsed_micros, {:error, error}} ->
+        execute_error(module, message, error)
+        :telemetry.execute([:gnat, :service_error], %{latency: elapsed_micros}, telemetry_tags)
+        Service.record_error(endpoint, elapsed_micros)
 
-        other ->
-          execute_error(module, message, other)
-      end
-    rescue
-      e ->
-        execute_error(module, message, e)
+      other ->
+        execute_error(module, message, other)
     end
+  rescue
+    e -> execute_error(module, message, e)
+  catch
+    kind, error when kind in [:throw, :exit] ->
+      execute_error(module, message, {kind, error})
   end
 
-  @doc false
   defp execute_error(module, message, error) do
-    try do
-      case apply(module, :error, [message, error]) do
-        :ok ->
-          :done
+    case apply(module, :error, [message, error]) do
+      :ok ->
+        :done
 
-        {:reply, data} ->
-          case send_reply(message, data) do
-            :ok ->
-              :ok
+      {:reply, data} ->
+        case send_reply(message, data) do
+          :ok -> :ok
+          {:error, reason} -> log_error(module, {:reply_error, reason})
+        end
 
-            {:error, reason} ->
-              Logger.error(
-                "error handler for #{module} could not send reply: #{inspect(reason)}",
-                type: :gnat_server_error
-              )
-          end
-
-        other ->
-          Logger.error(
-            "error handler for #{module} returned something unexpected: #{inspect(other)}",
-            type: :gnat_server_error
-          )
-      end
-    rescue
-      e ->
-        Logger.error(
-          "error handler for #{module} encountered an error: #{inspect(e)}",
-          type: :gnat_server_error
-        )
+      other ->
+        log_error(module, {:other, other})
     end
+  rescue
+    e -> log_error(module, e)
+  catch
+    kind, error when kind in [:throw, :exit] ->
+      log_error(module, {kind, error})
+  end
+
+  defp log_error(module, {:reply_error, reason}) do
+    Logger.error(
+      "error handler for #{module} could not send reply: #{inspect(reason)}",
+      type: :gnat_server_error
+    )
+  end
+
+  defp log_error(module, exception) when is_exception(exception) do
+    Logger.error(
+      "error handler for #{module} encountered an error: #{inspect(exception)}",
+      type: :gnat_server_error
+    )
+  end
+
+  defp log_error(module, {kind, value}) when kind in [:throw, :exit] do
+    Logger.error(
+      "error handler for #{module} caught a #{kind}: #{inspect(value)}",
+      type: :gnat_server_error
+    )
+  end
+
+  defp log_error(module, {:other, other}) do
+    Logger.error(
+      "error handler for #{module} returned something unexpected: #{inspect(other)}",
+      type: :gnat_server_error
+    )
   end
 
   @doc false

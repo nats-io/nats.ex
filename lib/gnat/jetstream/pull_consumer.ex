@@ -30,6 +30,15 @@ defmodule Gnat.Jetstream.PullConsumer do
           # Do some processing with the message.
           {:ack, state}
         end
+
+        # defining an error handler is optional, the default one will just call Logger.error for you
+        def error({:handle_message, %{body: "Non-important message"}}, _error, state) do
+          {:ack, state}
+        end
+
+        def error(_callback_call, _error, state) do
+          {:ok, state}
+        end
       end
 
   You can then place your Pull Consumer in a supervision tree. Remember that you need to have the
@@ -316,6 +325,9 @@ defmodule Gnat.Jetstream.PullConsumer do
               | :ignore
               | {:stop, reason :: any}
 
+  @typedoc "ACK action to be performed on the message"
+  @type ack_action :: :ack | :nack | :term | :noreply
+
   @doc """
   Invoked to synchronously process a message pulled by the consumer.
   Depending on the value it returns, the acknowledgement is or is not sent.
@@ -352,8 +364,9 @@ defmodule Gnat.Jetstream.PullConsumer do
 
   """
   @callback handle_message(message :: Gnat.message(), state :: term()) ::
-              {ack_action, new_state}
-            when ack_action: :ack | :nack | :term | :noreply, new_state: term()
+              {ack_action(), new_state :: term()}
+              | {:error, term()}
+              | {:error, term(), new_state :: term()}
 
   @doc """
   Invoked after the consumer has been created or verified on the NATS server.
@@ -387,7 +400,10 @@ defmodule Gnat.Jetstream.PullConsumer do
   @callback handle_connected(
               consumer_info :: Gnat.Jetstream.API.Consumer.info(),
               state :: term()
-            ) :: {:ok, new_state :: term()}
+            ) ::
+              {:ok, new_state :: term()}
+              | {:error, term()}
+              | {:error, term(), new_state :: term()}
 
   @doc """
   Invoked when the consumer receives an informational JetStream status message
@@ -423,6 +439,52 @@ defmodule Gnat.Jetstream.PullConsumer do
   """
   @callback handle_status(message :: Gnat.message(), state :: term()) ::
               {:ok, new_state :: term()}
+              | {:error, term()}
+              | {:error, term(), new_state :: term()}
+
+  @doc """
+  Called when an error occurred during one of the `handle_*` callbacks above.
+
+  The first argument provides the error's context, e.g.
+  `{:handle_message, message}` means the error was encountered inside
+  `handle_message/2` callback when processing the `message`.
+
+  The second argument provides an error reason:
+
+  * if callback function returned `{:error, term}` or `{:error, term, new_state}`,
+    then the `term` you returned will be passed as the error reason;
+  * if an exception was raised during callback function's call, then the exception
+    will be passed as the error reason;
+  * if a thrown value/an exit was caught during callback function's call, then the
+    `{:throw | :exit, value}` will be passed as the error reason;
+  * if callback function returned something other than the supported return types,
+  then its return value will be passed as the error reason;
+
+  Unlike `Gnat.Server.error/2` and `Gnat.Services.Server.error/2`, failure when
+  trying to perform returned `t:ack_action/0` is *not* forwarded into `error/3`
+  callback.
+
+  Note that in cases where you don't return a `new_state` from the callback (i.e.
+  returning `{:error, term}` without state, raising an exception, catching exit/throw)
+  none of the changes you might have applied to the state will be saved - the error
+  function will be called with the old state.
+
+  Note that returning `t:ack_action()` is only supported when `callback_call` is
+  `{:handle_message, Gnat.message()}`. For other `callback_call`s it will be ignored.
+  If an error was encountered in the `handle_message/2`, and the `error/3` callbacks
+  has not returned an `t:ack_action()`, then PullConsumer will try to report `:nack`.
+
+  Be especially careful with `ack_policy` = `:all` - it requires your `handle_message/2`
+  callback (or `error/3` callback) to always return `:ack`, otherwise it will raise an
+  ArgumentError. Default implementation of the `error/3` callback would therefore raise
+  an ArgumentError in this case.
+  """
+  @callback error(callback_call, error_reason :: term(), state :: term()) ::
+              {:ok, new_state :: term()} | {ack_action(), new_state :: term()}
+            when callback_call:
+                   {:handle_message, Gnat.message()}
+                   | {:handle_connected, Gnat.Jetstream.API.Consumer.info()}
+                   | {:handle_status, Gnat.message()}
 
   @optional_callbacks [handle_connected: 2, handle_status: 2]
 
@@ -475,7 +537,20 @@ defmodule Gnat.Jetstream.PullConsumer do
         Supervisor.child_spec(default, unquote(Macro.escape(opts)))
       end
 
-      defoverridable child_spec: 1
+      def error({callback_name, callback_arg}, error, state) do
+        require Logger
+
+        Logger.error(
+          "Gnat.Jetstream.PullServer encountered an error while calling a #{callback_name} with #{inspect(callback_arg)}: #{inspect(error)}",
+          type: :gnat_pull_server_error,
+          callback_arg: callback_arg,
+          error: error
+        )
+
+        {:ok, state}
+      end
+
+      defoverridable child_spec: 1, error: 3
     end
   end
 

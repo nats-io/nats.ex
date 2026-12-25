@@ -10,6 +10,7 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
   require Logger
 
   alias Gnat.Jetstream.PullConsumer.ConnectionOptions
+  alias Gnat.Jetstream.PullConsumer.Server.Callbacks
   alias Gnat.Jetstream.API.Util
 
   defstruct [
@@ -89,10 +90,6 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
   @impl :gen_statem
   def handle_event(type, content, state, gen_state) do
     event(type, content, state, gen_state)
-  catch
-    # gen_statem treats a thrown value as the callback result. A throw from a
-    # user callback stops the consumer like any other exception.
-    :throw, value -> :erlang.raise(:error, {:nocatch, value}, __STACKTRACE__)
   end
 
   defp event(:internal, {:connect, info}, _state, gen_state) do
@@ -190,7 +187,7 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
     gen_state = %{gen_state | subscription_id: sid, subscription_request: nil}
 
     monitor_ref = Process.monitor(conn)
-    state = maybe_handle_connected(gen_state.module, consumer_info, gen_state.state)
+    state = Callbacks.call_handle_connected(gen_state.module, consumer_info, gen_state.state)
     gen_state = %{gen_state | connection_monitor_ref: monitor_ref, state: state}
 
     case initial_fetch(gen_state, conn) do
@@ -293,24 +290,6 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
 
   defp validate_batch_ack_policy(_connection_options, _consumer_info), do: :ok
 
-  defp maybe_handle_connected(module, consumer_info, state) do
-    if function_exported?(module, :handle_connected, 2) do
-      {:ok, state} = module.handle_connected(consumer_info, state)
-      state
-    else
-      state
-    end
-  end
-
-  defp maybe_handle_status(message, %__MODULE__{module: module, state: state} = gen_state) do
-    if function_exported?(module, :handle_status, 2) do
-      {:ok, new_state} = module.handle_status(message, state)
-      touch_response(%{gen_state | state: new_state})
-    else
-      gen_state
-    end
-  end
-
   defp connection_pid(connection_name) when is_pid(connection_name) do
     if Process.alive?(connection_name) do
       {:ok, connection_name}
@@ -374,8 +353,9 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
          {:msg, %{status: "409", description: "Consumer Deleted"} = message},
          %__MODULE__{} = gen_state
        ) do
-    gen_state = maybe_handle_status(message, gen_state)
-    {:keep_state, reset_to_disconnected(gen_state)}
+    state = Callbacks.call_handle_status(gen_state.module, message, gen_state.state)
+    gen_state = %{gen_state | state: state} |> reset_to_disconnected()
+    {:keep_state, gen_state}
   end
 
   # -- 100 is an idle heartbeat — the pull is still alive, do nothing but
@@ -384,8 +364,8 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
   # every heartbeat causes the server-side pull queue to grow without
   # bound). --
   defp handle_info({:msg, %{status: "100"} = message}, %__MODULE__{} = gen_state) do
-    gen_state = touch_response(gen_state)
-    gen_state = maybe_handle_status(message, gen_state)
+    state = Callbacks.call_handle_status(gen_state.module, message, gen_state.state)
+    gen_state = touch_response(%{gen_state | state: state})
     {:keep_state, gen_state}
   end
 
@@ -401,8 +381,8 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
          } = gen_state
        )
        when batch_size > 1 and is_binary(status) and status != "" do
-    gen_state = touch_response(gen_state)
-    gen_state = maybe_handle_status(message, gen_state)
+    state = Callbacks.call_handle_status(gen_state.module, message, gen_state.state)
+    gen_state = touch_response(%{gen_state | state: state})
 
     case buffer do
       [] ->
@@ -423,8 +403,8 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
          %__MODULE__{} = gen_state
        )
        when is_binary(status) and status != "" do
-    gen_state = touch_response(gen_state)
-    gen_state = maybe_handle_status(message, gen_state)
+    state = Callbacks.call_handle_status(gen_state.module, message, gen_state.state)
+    gen_state = touch_response(%{gen_state | state: state})
 
     continue_after_send(gen_state, next_message(message.gnat, gen_state))
   end
@@ -479,7 +459,7 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
       connection_name: connection_name
     )
 
-    {action, state} = module.handle_message(message, state)
+    {action, state} = Callbacks.call_handle_message(module, message, state)
     gen_state = touch_response(%{gen_state | state: state})
 
     result =
@@ -839,13 +819,13 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
       buffer
       |> Enum.reverse()
       |> Enum.reduce(state, fn message, acc_state ->
-        case module.handle_message(message, acc_state) do
+        case Callbacks.call_handle_message(module, message, acc_state) do
           {:ack, updated_state} ->
             updated_state
 
           other ->
             raise ArgumentError,
-                  "batch mode with ack_policy: :all requires handle_message/2 to return {:ack, state}, " <>
+                  "batch mode with ack_policy: :all requires handle_message/2 (or error/3) to return {:ack, state}, " <>
                     "got: #{inspect(other)}. Use ack_policy: :explicit for per-message outcomes"
         end
       end)
@@ -861,7 +841,7 @@ defmodule Gnat.Jetstream.PullConsumer.Server do
   defp process_messages([], gen_state, _acknowledge), do: {:ok, touch_response(gen_state)}
 
   defp process_messages([message | rest], gen_state, acknowledge) do
-    {action, state} = gen_state.module.handle_message(message, gen_state.state)
+    {action, state} = Callbacks.call_handle_message(gen_state.module, message, gen_state.state)
     gen_state = %{gen_state | state: state}
 
     case acknowledge.(message, action) do
