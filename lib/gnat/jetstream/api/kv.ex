@@ -4,16 +4,19 @@ defmodule Gnat.Jetstream.API.KV do
 
   Learn about the Key/Value store: https://docs.nats.io/nats-concepts/jetstream/key-value-store
 
-  ## Keys
+  ## Bucket names and keys
 
-  A key can't contain `*` or `>` as a whole token, such as `"*"` or `"users.>"`, because NATS
-  would treat it as a wildcard that matches other keys. The functions that take a key raise
-  `ArgumentError` for these, and for bucket names with such a token.
+  Bucket names can contain letters, digits, `_` and `-`. Keys can also contain `/`, `=` and
+  `.`, but can't start or end with a `.` or contain `..`. These are the rules of the official
+  NATS clients. The functions in this module raise `ArgumentError` for any other name.
 
-  Another client can still have stored such a key, so `keys/2` and `contents/3` can return one.
-  To remove it, or to remove many keys at once, purge the bucket's stream with a filter:
+  The server doesn't check keys, so `keys/2` and `contents/3` can still return a key that was
+  stored under other rules, such as `"user:1"`. To read it, use
+  `Gnat.Jetstream.API.Stream.get_message/3`. To remove it, or to remove many keys at once, purge
+  the bucket's stream with a filter:
 
-      Gnat.Jetstream.API.Stream.purge(conn, "KV_my_bucket", nil, %{filter: "$KV.my_bucket.users.>"})
+      Gnat.Jetstream.API.Stream.get_message(conn, "KV_my_bucket", %{last_by_subj: "$KV.my_bucket.user:1"})
+      Gnat.Jetstream.API.Stream.purge(conn, "KV_my_bucket", nil, %{filter: "$KV.my_bucket.user:1"})
 
   ## Consuming KV changes from a custom PullConsumer
 
@@ -418,7 +421,7 @@ defmodule Gnat.Jetstream.API.KV do
   @spec info(conn :: Gnat.t(), bucket_name :: binary(), keyword()) ::
           {:ok, Stream.info()} | {:error, any()}
   def info(conn, bucket_name, opts \\ []) do
-    Stream.info(conn, @stream_prefix <> bucket_name, Keyword.get(opts, :domain))
+    Stream.info(conn, stream_name(bucket_name), Keyword.get(opts, :domain))
   end
 
   @doc ~S"""
@@ -435,6 +438,8 @@ defmodule Gnat.Jetstream.API.KV do
       ...> end)
   """
   def watch(conn, bucket_name, handler, opts \\ []) do
+    Gnat.Validation.kv_bucket!(bucket_name)
+
     Gnat.Jetstream.API.KV.Watcher.start_link(
       conn: conn,
       bucket_name: bucket_name,
@@ -492,6 +497,7 @@ defmodule Gnat.Jetstream.API.KV do
 
   @doc false
   def stream_name(bucket_name) do
+    Gnat.Validation.kv_bucket!(bucket_name)
     "#{@stream_prefix}#{bucket_name}"
   end
 
@@ -504,8 +510,8 @@ defmodule Gnat.Jetstream.API.KV do
   end
 
   defp key_name(bucket_name, key) do
-    Gnat.Validation.no_wildcard!("#{bucket_name}", "bucket name")
-    Gnat.Validation.no_wildcard!("#{key}", "key")
+    Gnat.Validation.kv_bucket!(bucket_name)
+    Gnat.Validation.kv_key!(key)
     "#{@subject_prefix}#{bucket_name}.#{key}"
   end
 
